@@ -14,6 +14,7 @@ An Obsidian plugin that turns your contacts into person links. It syncs from Mic
 
 - **Inside `[[`** after 2 characters, when the text matches a person's name or alias. If nothing matches, or you press Esc, Obsidian's own note suggestions take over.
 - **After `@`** anywhere in text, for example `@søren je` → `[[Søren Jensen]]`. The `@` is replaced. This doesn't trigger inside email addresses or inline code.
+  - **Adding someone new:** the last suggestion after `@` is *Add “…” as a contact*, unless someone already has exactly that name. It creates `People/Name.md` (an empty person note) and links it, so the person is suggested from then on. Add email, company or aliases to the note's frontmatter later. When a contact with the same name (or an email you added to the note) later arrives from Microsoft 365, Google or a file, it is matched to this note. When *Add* is the only suggestion, accept it with Tab or a click; Enter still makes a new line, so a sentence after `@` doesn't become a contact. No duplicate notes: a note in the people folder with that name or alias is already a suggestion, so the row is not offered. If a note elsewhere in the vault has that name or alias, the row says *Link “…”*, shows the note's path, and links that note (`[[Note|alias]]` for an alias) instead of creating a second one. Turn it off under *Offer to add new contacts*.
 - **On plain capitalised names** if you turn that on in settings. Accept with Tab; Enter still makes a new line.
 
 The link follows your vault's link settings (wikilink or Markdown, path format).
@@ -108,6 +109,7 @@ The contact icon in the ribbon, or the command **Contact Links: Open contacts pa
 | Show the alias you typed | on |
 | Inside `[[ ]]` | on, minimum 2 characters |
 | Mention trigger | `@` |
+| Offer to add new contacts | on |
 | Suggest on plain names | off, minimum 3 characters |
 
 ## Development

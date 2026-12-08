@@ -70,3 +70,8 @@ export function trailingClose(after: string, mode: TriggerMode): number {
 	const m = /^[^[\]\n]*\]\]/.exec(after);
 	return m ? m[0].length : 0;
 }
+
+/** The typed name as a contact name: trimmed, without trailing punctuation ("@Anna," → "Anna"). */
+export function newContactName(query: string): string {
+	return query.trim().replace(/[.'-]+$/, "").trim();
+}

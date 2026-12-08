@@ -1,5 +1,5 @@
 import { App, normalizePath, TFile, TFolder } from "obsidian";
-import { safeFileName } from "./core/normalize";
+import { fold, safeFileName } from "./core/normalize";
 import type { Person, PersonNote } from "./core/types";
 
 const asList = (v: unknown): string[] =>
@@ -42,6 +42,24 @@ export function findNoteElsewhere(app: App, name: string, folder: string): Perso
 	const file = app.metadataCache.getFirstLinkpathDest(linkName, "");
 	if (!file || file.extension !== "md" || inFolder(file.path, folder)) return null;
 	return toPersonNote(app, file);
+}
+
+/**
+ * Folded alias → path, for every note outside the people folder that has `aliases:` in its
+ * frontmatter. Reads only the metadata cache. Notes inside the folder are people already.
+ */
+export function aliasesOutside(app: App, folder: string): Map<string, string> {
+	const map = new Map<string, string>();
+	for (const file of app.vault.getMarkdownFiles()) {
+		if (inFolder(file.path, folder)) continue;
+		const fm = app.metadataCache.getFileCache(file)?.frontmatter;
+		if (!fm) continue;
+		for (const a of asList(fm.aliases ?? fm.alias)) {
+			const key = fold(a);
+			if (key && !map.has(key)) map.set(key, file.path);
+		}
+	}
+	return map;
 }
 
 /** Move a person note into the people folder. Obsidian's rename keeps every link to it working. */

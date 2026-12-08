@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fold, safeFileName } from "../src/core/normalize";
 import { mergeContacts, parseContacts } from "../src/core/importers";
 import { mergePeople, PeopleIndex } from "../src/core/people";
-import { detectTrigger } from "../src/core/trigger";
+import { detectTrigger, newContactName } from "../src/core/trigger";
 
 const T = { inBrackets: true, triggerChar: "@", bareNames: false, bareMinChars: 3, bracketMinChars: 1 };
 
@@ -137,5 +137,36 @@ describe("person notes outside the people folder", () => {
 		expect(people).toHaveLength(1);
 		expect(people[0]).toMatchObject({ path: "People/Anna Berg.md" });
 		expect(people[0].elsewhere).toBeUndefined();
+	});
+});
+
+describe("new contact name", () => {
+	it("trims spaces and trailing punctuation", () => {
+		expect(newContactName("Anna Jensen ")).toBe("Anna Jensen");
+		expect(newContactName("Anna.")).toBe("Anna");
+		expect(newContactName("O'Brien")).toBe("O'Brien");
+		expect(newContactName("Jean-Luc")).toBe("Jean-Luc");
+	});
+});
+
+describe("contact added from the editor", () => {
+	// "Add as contact" creates an empty person note; a contact synced later must merge into it.
+	const note = { path: "People/Anna Jensen.md", basename: "Anna Jensen", aliases: ["AJ"], emails: [] };
+	const contact = { id: "anna@acme.dk", name: "anna jensen", emails: ["anna@acme.dk"], company: "Acme", source: "m365" as const };
+
+	it("merges a later contact with the same name into the note", () => {
+		const people = mergePeople([contact], [note]);
+		expect(people).toHaveLength(1);
+		expect(people[0]).toMatchObject({ path: note.path, name: "Anna Jensen", email: "anna@acme.dk", company: "Acme" });
+	});
+
+	it("merges a contact whose name is one of the note's aliases", () => {
+		const people = mergePeople([{ ...contact, name: "AJ" }], [note]);
+		expect(people).toHaveLength(1);
+		expect(people[0].path).toBe(note.path);
+	});
+
+	it("keeps a contact with only part of the name separate", () => {
+		expect(mergePeople([{ ...contact, name: "Anna Jensen Holm" }], [note])).toHaveLength(2);
 	});
 });

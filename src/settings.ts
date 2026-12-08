@@ -29,6 +29,8 @@ export interface ContactLinksSettings {
 	bareMinChars: number;
 	/** When the query matched an alias, show that alias as the link's display text. */
 	aliasAsDisplay: boolean;
+	/** After the mention trigger, offer to add a name that matches no one as a new contact (person note). */
+	offerNewContact: boolean;
 }
 
 export const DEFAULT_SETTINGS: ContactLinksSettings = {
@@ -51,6 +53,7 @@ export const DEFAULT_SETTINGS: ContactLinksSettings = {
 	bareNames: false,
 	bareMinChars: 3,
 	aliasAsDisplay: true,
+	offerNewContact: true,
 };
 
 type Key = keyof ContactLinksSettings;
@@ -303,6 +306,12 @@ export class ContactLinksSettingTab extends PluginSettingTab {
 					name: "Mention trigger",
 					desc: "Type this character before a name to get suggestions outside brackets. Leave empty to turn it off.",
 					control: { type: "text", key: "triggerChar", placeholder: "@" },
+				},
+				{
+					name: "Offer to add new contacts",
+					desc: "After the mention trigger, the last suggestion adds what you typed as a new contact: a person note in the people folder, linked in place.",
+					aliases: ["new contact", "add contact", "create person"],
+					control: { type: "toggle", key: "offerNewContact" },
 				},
 				{
 					name: "Suggest on plain names",

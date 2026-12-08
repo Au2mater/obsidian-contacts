@@ -114,3 +114,7 @@
 .contact-links-confirm-list li.mod-selectable {
 	list-style: none;
 }
+
+.contact-links-new .contact-links-name {
+	color: var(--text-accent);
+}
