@@ -5,14 +5,17 @@ import {
 	EditorSuggestContext,
 	EditorSuggestTriggerInfo,
 	Notice,
+	TAbstractFile,
 	TFile,
+	TFolder,
 } from "obsidian";
 import { fold, safeFileName } from "./core/normalize";
 import type { Match, SearchOptions } from "./core/people";
-import type { Person } from "./core/types";
 import { detectTrigger, newContactName, trailingClose, TriggerMode } from "./core/trigger";
 import type ContactLinksPlugin from "./main";
-import { aliasesOutside, ensurePersonNote, findNoteElsewhere } from "./notes";
+import { ExistingNoteModal, Resolution } from "./existingNote";
+import { findSimilarNote, PreparedNote, prepareNote, Similar } from "./core/similar";
+import { addAlias, ensurePersonNote, findNoteElsewhere, inFolder, moveToPeopleFolder, namedNote, notesOutside } from "./notes";
 
 const SEARCH: Record<TriggerMode, SearchOptions> = {
 	// Inside [[ ]] other notes compete for the same text, so only offer clear name or alias matches.
@@ -25,28 +28,43 @@ const SEARCH: Record<TriggerMode, SearchOptions> = {
 /** The last row after `@`: create a person note for a name with no contact yet. */
 interface NewContact {
 	create: string;
-	/** An existing note outside the people folder with this name or alias: linked instead of creating a second one. */
-	existing?: { path: string; viaAlias: boolean };
+	/** An existing note outside the people folder that this name likely means: picking the row asks what to do with it. */
+	existing?: Similar;
 }
 type Item = Match | NewContact;
 const isNew = (item: Item): item is NewContact => "create" in item;
 
 export class PeopleSuggest extends EditorSuggest<Item> {
 	private mode: TriggerMode = "mention";
-	/** Only the "add contact" row is showing: Enter makes a new line, so a sentence after `@` is not turned into a contact. */
-	private onlyNew = false;
-	/** Aliases of notes outside the people folder, built on first use and dropped when notes change. */
-	private aliases: { folder: string; map: Map<string, string> } | null = null;
+	/** Names and aliases of notes outside the people folder by path: read on first use, then kept current note by note. */
+	private outside: { folder: string; notes: Map<string, PreparedNote> } | null = null;
 	private results: Item[] = [];
 	/** Trigger position the user dismissed with Esc; we stay quiet there until the trigger changes. */
 	private dismissed: string | null = null;
 
 	constructor(private plugin: ContactLinksPlugin) {
 		super(plugin.app);
-		const reset = () => (this.aliases = null);
-		plugin.registerEvent(plugin.app.metadataCache.on("changed", reset));
-		plugin.registerEvent(plugin.app.vault.on("delete", reset));
-		plugin.registerEvent(plugin.app.vault.on("rename", reset));
+		// Update one entry per change, so typing (which changes the open note) never rereads the whole vault.
+		const update = (file: TAbstractFile) => {
+			const outside = this.outside;
+			if (!outside || !(file instanceof TFile) || file.extension !== "md") return;
+			if (inFolder(file.path, outside.folder)) outside.notes.delete(file.path);
+			else outside.notes.set(file.path, prepareNote(namedNote(this.app, file)));
+		};
+		plugin.registerEvent(plugin.app.metadataCache.on("changed", update));
+		plugin.registerEvent(
+			plugin.app.vault.on("delete", (file) => {
+				if (file instanceof TFolder) this.outside = null;
+				else this.outside?.notes.delete(file.path);
+			}),
+		);
+		plugin.registerEvent(
+			plugin.app.vault.on("rename", (file, oldPath) => {
+				if (file instanceof TFolder) this.outside = null; // every path inside it changed
+				this.outside?.notes.delete(oldPath);
+				update(file);
+			}),
+		);
 		this.limit = 20;
 		// Tab accepts the highlighted suggestion (the only way to accept in plain-name mode).
 		this.scope.register([], "Tab", (evt) => {
@@ -88,22 +106,15 @@ export class PeopleSuggest extends EditorSuggest<Item> {
 
 		this.mode = t.mode;
 		this.results = results;
-		this.onlyNew = results.length === 1 && isNew(results[0]);
 		this.setInstructions(
-			this.onlyNew
-				? [
-						{ command: "Tab", purpose: "add contact" },
-						{ command: "Enter", purpose: "new line" },
-						{ command: "Esc", purpose: "dismiss" },
-					]
-				: t.mode === "bare"
+			t.mode === "bare"
 				? [
 						{ command: "Tab", purpose: "link person" },
 						{ command: "Enter", purpose: "new line" },
 						{ command: "Esc", purpose: "dismiss" },
 					]
 				: [
-						{ command: "↵", purpose: "link person" },
+						{ command: "↵", purpose: results.length === 1 && isNew(results[0]) ? "add contact" : "link person" },
 						{ command: "Esc", purpose: t.mode === "link" ? "show notes instead" : "dismiss" },
 					],
 		);
@@ -119,8 +130,8 @@ export class PeopleSuggest extends EditorSuggest<Item> {
 		if (isNew(m)) {
 			el.addClass("contact-links-new");
 			if (m.existing) {
-				el.createDiv({ cls: "contact-links-name", text: `Link “${m.create}”` });
-				const what = m.existing.viaAlias ? "Alias of" : "Existing note:";
+				el.createDiv({ cls: "contact-links-name", text: `Add “${m.create}” as a contact…` });
+				const what = { name: "Note exists:", alias: "Alias in", words: "Similar note:" }[m.existing.kind];
 				el.createDiv({ cls: "contact-links-details", text: `${what} ${m.existing.path}` });
 				return;
 			}
@@ -139,7 +150,7 @@ export class PeopleSuggest extends EditorSuggest<Item> {
 	selectSuggestion(m: Item, evt: MouseEvent | KeyboardEvent): void {
 		const ctx = this.context;
 		if (!ctx) return;
-		if ((this.mode === "bare" || this.onlyNew) && evt instanceof KeyboardEvent && evt.key === "Enter") {
+		if (this.mode === "bare" && evt instanceof KeyboardEvent && evt.key === "Enter") {
 			this.close();
 			ctx.editor.exec("newlineAndIndent");
 			return;
@@ -157,30 +168,62 @@ export class PeopleSuggest extends EditorSuggest<Item> {
 		});
 	}
 
-	/** Create a person note for a name with no contact yet, and link it in place of the typed text. */
+	/**
+	 * Create a person note for a name with no contact yet, and link it in place of the typed text.
+	 * When a note outside the people folder already has that name or alias, ask what to do first.
+	 */
 	private async addContact(item: NewContact, ctx: EditorSuggestContext): Promise<void> {
-		const name = item.create;
-		const { editor, file } = ctx;
-		const { start, end } = ctx;
-		const original = editor.getRange(start, end);
-		const folder = this.plugin.settings.peopleFolder;
-		// A note with this name outside the people folder: link it rather than create a second note
-		// whose name would make existing links to it ambiguous.
+		// The typed text, to check it is still there once the note exists.
+		const original = ctx.editor.getRange(ctx.start, ctx.end);
 		const existing = item.existing ? this.app.vault.getFileByPath(item.existing.path) : null;
 		if (existing) {
-			// Through an alias, keep the typed alias as the display text: [[Note|alias]].
-			const display = item.existing!.viaAlias || existing.basename !== name ? name : undefined;
-			const link = this.app.fileManager.generateMarkdownLink(existing, file.path, undefined, display);
-			this.replace(editor, start, end, original, link);
+			new ExistingNoteModal(this.app, {
+				name: item.create,
+				file: existing,
+				match: item.existing!,
+				folder: this.plugin.settings.peopleFolder,
+				onChoose: (choice) =>
+					void this.resolve(choice, item.create, existing, ctx, original).catch((err) => {
+						console.error("Contact Links: could not add contact", err);
+						new Notice(`Could not add ${item.create}: ${(err as Error).message}`);
+					}),
+			}).open();
 			return;
 		}
-		const person: Person = { key: "", name, aliases: [] };
-		const note = await ensurePersonNote(this.app, folder, person);
-		const display = note.basename !== name ? name : undefined;
-		const link = this.app.fileManager.generateMarkdownLink(note, file.path, undefined, display);
-		this.replace(editor, start, end, original, link);
+		const note = await ensurePersonNote(this.app, this.plugin.settings.peopleFolder, { key: "", name: item.create, aliases: [] });
+		this.linkNote(note, item.create, ctx, original);
 		this.plugin.recordUse(`note:${note.path}`);
-		new Notice(`Added ${name} as a contact: ${note.path}`);
+		new Notice(`Added ${item.create} as a contact: ${note.path}`);
+	}
+
+	private async resolve(choice: Resolution, name: string, existing: TFile, ctx: EditorSuggestContext, original: string): Promise<void> {
+		const folder = this.plugin.settings.peopleFolder;
+		if (choice.kind === "link") {
+			this.linkNote(existing, name, ctx, original);
+			return;
+		}
+		if (choice.kind === "move") {
+			const from = existing.path;
+			const note = await moveToPeopleFolder(this.app, folder, from);
+			// So the name typed here finds the person directly next time.
+			await addAlias(this.app, note, name);
+			this.linkNote(note, name, ctx, original);
+			this.plugin.recordUse(`note:${note.path}`);
+			new Notice(`Moved ${from} to ${note.path}. ${name} is now a contact.`);
+			return;
+		}
+		const note = await ensurePersonNote(this.app, folder, { key: "", name: choice.name, aliases: [] });
+		this.linkNote(note, name, ctx, original);
+		this.plugin.recordUse(`note:${note.path}`);
+		new Notice(`Added ${choice.name} as a contact: ${note.path}`);
+	}
+
+	/** Link `note` in place of the typed text, showing the typed name when the note is called something else. */
+	private linkNote(note: TFile, name: string, ctx: EditorSuggestContext, original: string): void {
+		const display = note.basename !== name ? name : undefined;
+		const link = this.app.fileManager.generateMarkdownLink(note, ctx.file.path, undefined, display);
+		this.replace(ctx.editor, ctx.start, ctx.end, original, link);
+		ctx.editor.focus();
 	}
 
 	/** Replace the typed text with the link; if it changed while a note was being created, insert at the cursor. */
@@ -218,17 +261,16 @@ export class PeopleSuggest extends EditorSuggest<Item> {
 	}
 
 	/**
-	 * An existing note outside the people folder that this name already refers to: a note with that
-	 * name (as a link would resolve it) or with that alias. Picking the row is explicit and shows the
-	 * path, so unlike the automatic matching of contacts this also covers one-word names.
+	 * An existing note outside the people folder that this name likely means: the note a link to it
+	 * opens, a note with it as an alias, or for two or more words a note whose name or alias contains
+	 * every word. Picking the row asks what to do and shows the path, so nothing happens unseen.
 	 */
-	private existingNote(name: string): NewContact["existing"] {
+	private existingNote(name: string): Similar | undefined {
 		const folder = this.plugin.settings.peopleFolder;
 		const byName = findNoteElsewhere(this.app, name, folder);
-		if (byName) return { path: byName.path, viaAlias: false };
-		if (this.aliases?.folder !== folder) this.aliases = { folder, map: aliasesOutside(this.app, folder) };
-		const path = this.aliases.map.get(fold(name));
-		return path ? { path, viaAlias: true } : undefined;
+		if (byName) return { path: byName.path, kind: "name", matched: byName.basename };
+		if (this.outside?.folder !== folder) this.outside = { folder, notes: new Map(notesOutside(this.app, folder).map((n) => [n.path, prepareNote(n)])) };
+		return findSimilarNote(name, this.outside.notes.values());
 	}
 
 	private keyOf(file: TFile, pos: EditorPosition): string {

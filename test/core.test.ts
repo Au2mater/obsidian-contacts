@@ -3,6 +3,7 @@ import { fold, safeFileName } from "../src/core/normalize";
 import { mergeContacts, parseContacts } from "../src/core/importers";
 import { mergePeople, PeopleIndex } from "../src/core/people";
 import { detectTrigger, newContactName } from "../src/core/trigger";
+import { findSimilarNote, prepareNotes } from "../src/core/similar";
 
 const T = { inBrackets: true, triggerChar: "@", bareNames: false, bareMinChars: 3, bracketMinChars: 1 };
 
@@ -168,5 +169,28 @@ describe("contact added from the editor", () => {
 
 	it("keeps a contact with only part of the name separate", () => {
 		expect(mergePeople([{ ...contact, name: "Anna Jensen Holm" }], [note])).toHaveLength(2);
+	});
+});
+
+describe("similar note", () => {
+	const notes = prepareNotes([
+		{ path: "Archive/Mette Lund Hansen.md", basename: "Mette Lund Hansen", aliases: ["Mette Lund", "MetteL", "Mette"] },
+		{ path: "Work/Project Management.md", basename: "Project Management", aliases: ["PM"] },
+		{ path: "Other/Mette Hansen Holm.md", basename: "Mette Hansen Holm", aliases: ["Mette Hansen"] },
+	]);
+
+	it("prefers an exact name, then an exact alias, then all words in order", () => {
+		expect(findSimilarNote("project management", notes)).toMatchObject({ kind: "name", path: "Work/Project Management.md" });
+		expect(findSimilarNote("Mette Hansen", notes)).toMatchObject({ kind: "alias", path: "Other/Mette Hansen Holm.md", matched: "Mette Hansen" });
+		expect(findSimilarNote("pm", notes)).toMatchObject({ kind: "alias", matched: "PM" });
+	});
+
+	it("matches two or more whole words in order inside a longer name", () => {
+		const only = prepareNotes([{ path: "a/Mette Lund Hansen.md", basename: "Mette Lund Hansen", aliases: [] }]);
+		expect(findSimilarNote("Mette Hansen", only)).toMatchObject({ kind: "words", matched: "Mette Lund Hansen" });
+		expect(findSimilarNote("Hansen Mette", only)).toBeUndefined();
+		expect(findSimilarNote("Mette Han", only)).toBeUndefined();
+		// One word is never a partial match.
+		expect(findSimilarNote("Hansen", only)).toBeUndefined();
 	});
 });
